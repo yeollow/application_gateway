@@ -1,0 +1,48 @@
+package gateway.http
+
+data class HttpResponse(
+    val statusCode: Int,
+    val reasonPhrase: String,
+    val headers: MutableMap<String, String> = mutableMapOf(),
+    val body: String = ""
+) {
+    companion object {
+
+        private fun json(statusCode: Int, reasonPhrase: String, body: String, extraHeaders: Map<String, String> = emptyMap()): HttpResponse {
+            val headers = mutableMapOf(
+                "Content-Type" to "application/json",
+                "Content-Length" to body.toByteArray(Charsets.UTF_8).size.toString(),
+                "Connection" to "close"
+            )
+            headers.putAll(extraHeaders)
+            return HttpResponse(statusCode, reasonPhrase, headers, body)
+        }
+
+//        https://datatracker.ietf.org/doc/html/rfc9112#section-3.2, Request Target이 올바르지 않을 경우 400 에러를 발생.
+        fun badRequest(message: String) = json(400, "Bad Request", message)
+
+        fun unauthorized(message: String = """{"error":"Unauthorized","message":"Authentication required"}""") =
+            json(401, "Unauthorized", message, mapOf("WWW-Authenticate" to """Bearer error="invalid_token""""))
+
+        fun notFound() = json(404, "Not Found", """{"error":"Not Found"}""")
+
+//        https://datatracker.ietf.org/doc/html/rfc6585#page-3, Rate Limit의 429 Too Many Requests RFC 6585
+        fun tooManyRequests(retryAfter: Int = 1): HttpResponse {
+            val body = """{"error":"Too Many Requests","message":"Rate limit exceeded. Please try again later."}"""
+            return json(429, "Too Many Requests", body, mapOf("Retry-After" to retryAfter.toString()))
+        }
+
+        fun internalServerError(message: String = """{"error":"Internal Server Error"}""") =
+            json(500, "Internal Server Error", message)
+
+        fun badGateway(message: String = """{"error":"Bad Gateway","message":"Failed to connect to upstream server"}""") =
+            json(502, "Bad Gateway", message)
+
+        fun gatewayTimeout(message: String = """{"error":"Gateway Timeout","message":"Upstream server did not respond in time"}""") =
+            json(504, "Gateway Timeout", message)
+
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-413-content-too-large, Content Too Large
+        fun contentTooLarge() =
+            json(413, "Content Too Large", """{"error":"Content Too Large","message":"Request body exceeds maximum allowed size"}""")
+    }
+}
