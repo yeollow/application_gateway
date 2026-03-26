@@ -13,6 +13,8 @@ import java.io.InputStream
 object HttpParser {
 
     private const val MAX_BODY_SIZE = 1024 * 1024 // 1MB
+    private const val MAX_URI_LENGTH = 8192 // 8KB
+    private val ALLOWED_METHODS = setOf("GET", "POST")
 
     fun parse(inputStream: InputStream): HttpRequest {
         val stream = BufferedInputStream(inputStream)
@@ -21,6 +23,16 @@ object HttpParser {
             ?: throw HttpParseException("빈 요청: Request-Line이 없습니다")
 
         val (method, path, version) = parseRequestLine(requestLine)
+//        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, 지원하지 않는 Method는 501 Not Implemented
+        if (method !in ALLOWED_METHODS) {
+            throw MethodNotImplementedException("지원하지 않는 HTTP Method: $method")
+        }
+//        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, URI가 너무 긴 경우 414 URI Too Long
+//              구체적인 길이 제한에 대한 표준 없음. Nginx 8KB 기본값 적용
+//              https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers
+        if (path.length > MAX_URI_LENGTH) {
+            throw UriTooLongException("URI 길이 초과: ${path.length}자 (최대: ${MAX_URI_LENGTH}자)")
+        }
         val headers = parseHeaders(stream)
 
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0

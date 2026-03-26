@@ -44,5 +44,13 @@ data class HttpResponse(
 //        https://datatracker.ietf.org/doc/html/rfc9110#name-413-content-too-large, Content Too Large
         fun contentTooLarge() =
             json(413, "Content Too Large", """{"error":"Content Too Large","message":"Request body exceeds maximum allowed size"}""")
+
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-414-uri-too-long, URI Too Long
+        fun uriTooLong() =
+            json(414, "URI Too Long", """{"error":"URI Too Long","message":"Request URI exceeds maximum allowed length"}""")
+
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-501-not-implemented, Not Implemented
+        fun notImplemented(method: String) =
+            json(501, "Not Implemented", """{"error":"Not Implemented","message":"HTTP method not supported: $method"}""")
     }
 }

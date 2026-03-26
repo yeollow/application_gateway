@@ -6,6 +6,8 @@ import gateway.filter.FilterChainFactory
 import gateway.filter.Filter
 import gateway.http.ContentTooLargeException
 import gateway.http.HttpParseException
+import gateway.http.MethodNotImplementedException
+import gateway.http.UriTooLongException
 import gateway.http.HttpParser
 import gateway.http.HttpRequest
 import gateway.http.HttpResponse
@@ -86,6 +88,14 @@ private fun handleRouting(
 }
 
 private fun handleRequestError(e: Throwable): HttpResponse = when (e) {
+    is MethodNotImplementedException -> {
+        logger.warn("미지원 HTTP Method: {}", e.message)
+        HttpResponse.notImplemented(e.message ?: "")
+    }
+    is UriTooLongException -> {
+        logger.warn("URI 길이 초과: {}", e.message)
+        HttpResponse.uriTooLong()
+    }
     is ContentTooLargeException -> {
         logger.warn("요청 본문 크기 초과: {}", e.message)
         HttpResponse.contentTooLarge()
