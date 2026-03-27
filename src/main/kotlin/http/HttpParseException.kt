@@ -7,3 +7,5 @@ class ContentTooLargeException(message: String) : HttpParseException(message)
 class UriTooLongException(message: String) : HttpParseException(message)
 
 class MethodNotImplementedException(message: String) : HttpParseException(message)
+
+class MethodNotAllowedException(message: String) : HttpParseException(message)

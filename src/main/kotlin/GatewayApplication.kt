@@ -6,6 +6,7 @@ import gateway.filter.FilterChainFactory
 import gateway.filter.Filter
 import gateway.http.ContentTooLargeException
 import gateway.http.HttpParseException
+import gateway.http.MethodNotAllowedException
 import gateway.http.MethodNotImplementedException
 import gateway.http.UriTooLongException
 import gateway.http.HttpParser
@@ -88,6 +89,10 @@ private fun handleRouting(
 }
 
 private fun handleRequestError(e: Throwable): HttpResponse = when (e) {
+    is MethodNotAllowedException -> {
+        logger.warn("허용되지 않는 HTTP Method: {}", e.message)
+        HttpResponse.methodNotAllowed(e.message ?: "")
+    }
     is MethodNotImplementedException -> {
         logger.warn("미지원 HTTP Method: {}", e.message)
         HttpResponse.notImplemented(e.message ?: "")

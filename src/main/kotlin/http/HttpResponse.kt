@@ -49,6 +49,10 @@ data class HttpResponse(
         fun uriTooLong() =
             json(414, "URI Too Long", """{"error":"URI Too Long","message":"Request URI exceeds maximum allowed length"}""")
 
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-405-method-not-allowed, Method Not Allowed
+        fun methodNotAllowed(method: String) =
+            json(405, "Method Not Allowed", """{"error":"Method Not Allowed","message":"HTTP method not allowed: $method"}""")
+
 //        https://datatracker.ietf.org/doc/html/rfc9110#name-501-not-implemented, Not Implemented
         fun notImplemented(method: String) =
             json(501, "Not Implemented", """{"error":"Not Implemented","message":"HTTP method not supported: $method"}""")

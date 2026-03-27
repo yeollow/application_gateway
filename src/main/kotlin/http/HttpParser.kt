@@ -13,25 +13,28 @@ import java.io.InputStream
 object HttpParser {
 
     private const val MAX_BODY_SIZE = 1024 * 1024 // 1MB
-    private const val MAX_URI_LENGTH = 8192 // 8KB
+    private const val MAX_REQUEST_LINE_LENGTH = 8320 // 8KB URI + method/version 여유분 (128bytes)
     private val ALLOWED_METHODS = setOf("GET", "POST")
+    private val MAX_METHOD_LENGTH = ALLOWED_METHODS.maxOf { it.length }
 
     fun parse(inputStream: InputStream): HttpRequest {
         val stream = BufferedInputStream(inputStream)
 
-        val requestLine = readLine(stream)
+        //        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, URI가 너무 긴 경우 414 URI Too Long
+//              구체적인 길이 제한에 대한 표준 없음. Nginx 8KB 기본값 적용
+//              https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers
+//              파싱 전에 Request-Line 길이를 제한하여, 초대형 URI로 인한 메모리 낭비를 방지
+        val requestLine = readLine(stream, MAX_REQUEST_LINE_LENGTH)
             ?: throw HttpParseException("빈 요청: Request-Line이 없습니다")
 
         val (method, path, version) = parseRequestLine(requestLine)
-//        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, 지원하지 않는 Method는 501 Not Implemented
-        if (method !in ALLOWED_METHODS) {
-            throw MethodNotImplementedException("지원하지 않는 HTTP Method: $method")
+//        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, 구현된 method보다 긴 method는 501 Not Implemented
+        if (method.length > MAX_METHOD_LENGTH) {
+            throw MethodNotImplementedException("구현된 Method모다 긴 Method: $method")
         }
-//        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, URI가 너무 긴 경우 414 URI Too Long
-//              구체적인 길이 제한에 대한 표준 없음. Nginx 8KB 기본값 적용
-//              https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers
-        if (path.length > MAX_URI_LENGTH) {
-            throw UriTooLongException("URI 길이 초과: ${path.length}자 (최대: ${MAX_URI_LENGTH}자)")
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-405-method-not-allowed, 허용되지 않는 method는 405 Method Not Allowed
+        if (method !in ALLOWED_METHODS) {
+            throw MethodNotAllowedException("허용되지 않는 HTTP Method: $method")
         }
         val headers = parseHeaders(stream)
 
@@ -180,7 +183,7 @@ Regardless, the server MUST close the connection after responding to such a requ
     /**
      * InputStream에서 \r\n을 구분자로 한 줄을 읽는다 (ASCII).
      */
-    private fun readLine(stream: BufferedInputStream): String? {
+    private fun readLine(stream: BufferedInputStream, maxLength: Int = 0): String? {
         val buffer = ByteArrayOutputStream()
         var prev = -1
 
@@ -195,6 +198,9 @@ Regardless, the server MUST close the connection after responding to such a requ
                 return String(bytes, 0, bytes.size - 1, Charsets.US_ASCII)
             }
             buffer.write(current)
+            if (maxLength > 0 && buffer.size() > maxLength) {
+                throw UriTooLongException("Request-Line 길이 초과 (최대: ${maxLength}자)")
+            }
             prev = current
         }
     }
