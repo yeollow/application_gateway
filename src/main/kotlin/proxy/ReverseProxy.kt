@@ -4,8 +4,8 @@ import gateway.config.TargetConfig
 import gateway.http.HttpParser
 import gateway.http.HttpRequest
 import gateway.http.HttpResponse
+import gateway.http.HttpWriter
 import org.slf4j.LoggerFactory
-import java.io.OutputStream
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -55,7 +55,7 @@ class ReverseProxy(
         }
 
         socket.use { sock ->
-            writeRequest(sock.getOutputStream(), request)
+            HttpWriter.writeRequest(sock.getOutputStream(), request)
             val response = HttpParser.parseResponse(sock.getInputStream())
             val requestId = request.getHeader("X-Request-Id") ?: "-"
             logger.info("[{}] {} {} → {}  {}", requestId, request.method, request.path, upstream, response.statusCode)
@@ -84,26 +84,4 @@ class ReverseProxy(
         else -> throw e
     }
 
-    //    HTTP 요청 stream 직렬화 전송
-    private fun writeRequest(output: OutputStream, request: HttpRequest) {
-        val sb = StringBuilder()
-
-        sb.append("${request.method} ${request.path} ${request.httpVersion}\r\n")
-
-        request.headers.forEach { (key, value) ->
-            sb.append("$key: $value\r\n")
-        }
-
-        sb.append("\r\n")
-
-        if (request.body.isNotEmpty()) {
-            sb.append(request.body)
-        }
-
-        val raw = sb.toString()
-        logger.debug(">>> Upstream 요청:\n{}", raw)
-        output.write(raw.toByteArray(Charsets.UTF_8))
-        output.flush()
-        logger.debug("\n")
-    }
 }
