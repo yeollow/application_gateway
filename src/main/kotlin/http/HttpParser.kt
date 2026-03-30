@@ -266,7 +266,7 @@ object HttpParser {
             val byte = stream.read()
 
             when (byte) {
-                EOF -> buffer.toAsciiString()
+                EOF -> return buffer.toAsciiString()
                     .takeIf { it.isNotEmpty() }
 
                 LF -> return buffer.toAsciiString()
