@@ -1,21 +1,46 @@
 package gateway.config
 
+import gateway.health.HealthCheckStrategy
+import gateway.health.strategy.HttpActuatorStrategy
+import gateway.health.strategy.TcpStrategy
+
 data class GatewayProperties(
     val port: Int = 9000,
-    val rateLimiter: RateLimiterConfig = RateLimiterConfig(),
+    val threadPoolSize: Int = 200,
+    val healthCheck: HealthCheckConfig = HealthCheckConfig(),
     val routes: List<RouteConfig> = emptyList()
 )
+
+data class HealthCheckConfig(
+    val intervalMs: Long = 5_000,
+    val unhealthyThreshold: Int = 2
+)
+
+sealed class HealthCheckStrategyConfig {
+//    tcp
+    data class Tcp(
+        val timeoutMs: Int = 2_000
+    ) : HealthCheckStrategyConfig()
+
+//    spring actuator
+    data class HttpActuator(
+        val path: String = "/actuator/health",
+        val expectedStatus: String = "UP",
+        val timeoutMs: Int = 3_000
+    ) : HealthCheckStrategyConfig()
+
+    fun toStrategy(): HealthCheckStrategy = when (this) {
+        is Tcp -> TcpStrategy(timeoutMs)
+        is HttpActuator -> HttpActuatorStrategy(path, expectedStatus, timeoutMs)
+    }
+}
 
 data class RouteConfig(
     val id: String,
     val pathPattern: String,
     val prefixPath: String = "",
-    val targets: List<TargetConfig>
-)
-
-data class RateLimiterConfig(
-    val requestsPerSecond: Int = 10,
-    val bucketSize: Int = 20
+    val targets: List<TargetConfig>,
+    val healthCheck: HealthCheckStrategyConfig = HealthCheckStrategyConfig.Tcp()
 )
 
 data class TargetConfig(

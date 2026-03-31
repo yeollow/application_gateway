@@ -4,6 +4,8 @@ import gateway.config.ConfigLoader
 import gateway.filter.Filter
 import gateway.filter.FilterChain
 import gateway.filter.FilterChainFactory
+import gateway.health.HealthCheckEntry
+import gateway.health.HealthChecker
 import gateway.http.ContentTooLargeException
 import gateway.http.HttpParseException
 import gateway.http.MethodNotAllowedException
@@ -18,6 +20,11 @@ import gateway.routing.Router
 import org.slf4j.LoggerFactory
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 private val logger = LoggerFactory.getLogger("gateway.GatewayApplication")
 
@@ -28,22 +35,53 @@ fun main() {
     // Upstream 서버 reverse proxy, 현재 Route 별 timeout은 모두 기본값
     val proxy = ReverseProxy()
 
+    // 업스트림 헬스 체크, 등록된 Route가 어떤 HealthCheck 전략(strategy)로 어떤 매니저(healthManager)를 통해 healthy target을 가지는지.
+    val healthCheckEntries = router.routes.map { route ->
+        HealthCheckEntry(route.config, route.healthManager)
+    }
+    HealthChecker(healthCheckEntries, properties.healthCheck)
+
     // 필터 체인
     val filters = FilterChainFactory.create()
     logger.info("Filter pipeline: {}", filters.map { it::class.simpleName })
+
+    // 스레드 풀: bounded queue로 백프레셔 확보 (pool + queue = 2N 동시 요청 수용)
+    val poolSize = properties.threadPoolSize
+    val executor = ThreadPoolExecutor(
+        poolSize, poolSize,
+        60L, TimeUnit.SECONDS,
+        LinkedBlockingQueue(poolSize),
+        ThreadPoolExecutor.AbortPolicy()
+    )
 
     // 클라이언트 TCP 연결 대기
     val serverSocket = ServerSocket(properties.port)
     logger.info("=== Application Gateway started on port {} ===", properties.port)
 
+    Runtime.getRuntime().addShutdownHook(Thread {
+        logger.info("Application Gateway 종료 중...")
+        executor.shutdown()
+        if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+            executor.shutdownNow()
+        }
+        serverSocket.close()
+    })
+
     while (true) {
-        // 클라이언트 연결 수락, 스레드 실행
+        // 클라이언트 연결 수락
         val clientSocket: Socket = serverSocket.accept()
-        Thread {
-            processRequest(clientSocket, filters) { request ->
-                handleRouting(request, router, proxy)
+        val clientIp = clientSocket.inetAddress?.hostAddress ?: "unknown"
+
+        try {
+            executor.submit {
+                processRequest(clientSocket, filters) { request ->
+                    handleRouting(request, router, proxy)
+                }
             }
-        }.start()
+        } catch (e: RejectedExecutionException) {
+            logger.warn("스레드 풀 포화, 연결 거부: clientIp={}", clientIp)
+            runCatching { clientSocket.close() }
+        }
     }
 }
 
@@ -54,6 +92,8 @@ private fun processRequest(
     routingHandler: (HttpRequest) -> HttpResponse
 ) {
     clientSocket.use { socket ->
+        // Slow HTTP 공격 방어: 개별 read() 호출에 3초 타임아웃 적용
+        socket.soTimeout = 3000
         val output = socket.getOutputStream()
 
         val response = runCatching {
@@ -82,13 +122,18 @@ private fun handleRouting(
     // 요청 경로에 매칭되는 라우트 검색 (longest prefix match)
     val route = router.match(request.path)
         ?: return HttpResponse.notFound()
-    // 라우트 내 LoadBalancer로 upstream target 선택 (round-robin)
+    // 라우트 내 healthy 타겟에서 LoadBalancer로 upstream target 선택 (round-robin)
     val target = route.chooseTarget()
+        ?: return HttpResponse.serviceUnavailable()
     // upstream 서버로 요청 전달 (prefixPath 경로 변환 포함)
     return proxy.forward(request = request, prefixPath = route.prefixPath, target = target)
 }
 
 private fun handleRequestError(e: Throwable): HttpResponse = when (e) {
+    is SocketTimeoutException -> {
+        logger.warn("클라이언트 읽기 타임아웃 (Slow HTTP 의심): {}", e.message)
+        HttpResponse.requestTimeout()
+    }
     is MethodNotAllowedException -> {
         logger.warn("허용되지 않는 HTTP Method: {}", e.message)
         HttpResponse.methodNotAllowed(e.message ?: "")

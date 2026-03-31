@@ -2,16 +2,20 @@ package gateway.routing
 
 import gateway.config.RouteConfig
 import gateway.config.TargetConfig
+import gateway.health.TargetHealthManager
 import gateway.loadbalance.LoadBalancer
 import gateway.loadbalance.RoundRobinBalancer
 
 class Route(
-    val id: String,
-    val pathPattern: String,
-    val targets: List<TargetConfig>,
-    val prefixPath: String = "",
+    val config: RouteConfig,
+    val healthManager: TargetHealthManager = TargetHealthManager(config.targets),
     private val loadBalancer: LoadBalancer = RoundRobinBalancer()
 ) {
+    val id: String get() = config.id
+    val pathPattern: String get() = config.pathPattern
+    val targets: List<TargetConfig> get() = config.targets
+    val prefixPath: String get() = config.prefixPath
+
     private val pathRegex: Regex = pathPattern
         .replace("/**", "(/.*)?")
         .replace("/*", "/[^/]+")
@@ -19,7 +23,10 @@ class Route(
 
     fun matches(path: String): Boolean = pathRegex.matches(path)
 
-    fun chooseTarget(): TargetConfig = loadBalancer.choose(targets)
+    fun chooseTarget(): TargetConfig? =
+        healthManager.getHealthyTargets()
+            .ifEmpty { return null }
+            .let { loadBalancer.choose(it) }
 
     companion object {
         fun from(config: RouteConfig): Route {
@@ -29,12 +36,7 @@ class Route(
             require(config.targets.isNotEmpty()) {
                 "Route '${config.id}'에 targets이 없습니다"
             }
-            return Route(
-                id = config.id,
-                pathPattern = config.pathPattern,
-                targets = config.targets,
-                prefixPath = config.prefixPath
-            )
+            return Route(config)
         }
     }
 }

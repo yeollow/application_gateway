@@ -14,7 +14,7 @@ object HttpParser {
 
     private const val MAX_BODY_SIZE = 1024 * 1024 // 1MB
     private const val MAX_REQUEST_LINE_LENGTH = 8320 // 8KB URI + method/version 여유분 (128bytes)
-    private val ALLOWED_METHODS = setOf("GET", "POST")
+    private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
     private val MAX_METHOD_LENGTH = ALLOWED_METHODS.maxOf { it.length }
 
     private const val EOF = -1
