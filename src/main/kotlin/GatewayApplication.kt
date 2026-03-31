@@ -1,9 +1,9 @@
 package gateway
 
 import gateway.config.ConfigLoader
+import gateway.filter.Filter
 import gateway.filter.FilterChain
 import gateway.filter.FilterChainFactory
-import gateway.filter.Filter
 import gateway.http.ContentTooLargeException
 import gateway.http.HttpParseException
 import gateway.http.MethodNotAllowedException
@@ -29,12 +29,12 @@ fun main() {
     val proxy = ReverseProxy()
 
     // 필터 체인
-    val filters = FilterChainFactory.create(properties)
+    val filters = FilterChainFactory.create()
     logger.info("Filter pipeline: {}", filters.map { it::class.simpleName })
 
     // 클라이언트 TCP 연결 대기
     val serverSocket = ServerSocket(properties.port)
-    logger.info("=== API Gateway started on port {} ===", properties.port)
+    logger.info("=== Application Gateway started on port {} ===", properties.port)
 
     while (true) {
         // 클라이언트 연결 수락, 스레드 실행
