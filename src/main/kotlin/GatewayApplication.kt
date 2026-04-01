@@ -15,6 +15,7 @@ import gateway.http.HttpParser
 import gateway.http.HttpRequest
 import gateway.http.HttpResponse
 import gateway.http.HttpWriter
+import gateway.pool.UpstreamConnectionPool
 import gateway.proxy.ReverseProxy
 import gateway.routing.Router
 import org.slf4j.LoggerFactory
@@ -32,8 +33,9 @@ fun main() {
     val properties = ConfigLoader.load()
     // path 정규식 compile
     val router = Router(properties.routes)
-    // Upstream 서버 reverse proxy, 현재 Route 별 timeout은 모두 기본값
-    val proxy = ReverseProxy()
+    // 커넥션 풀: upstream 소켓 재사용으로 TIME_WAIT 포트 고갈 방지
+    val connectionPool = UpstreamConnectionPool(properties.connectionPool)
+    val proxy = ReverseProxy(connectionPool)
 
     // 업스트림 헬스 체크, 등록된 Route가 어떤 HealthCheck 전략(strategy)로 어떤 매니저(healthManager)를 통해 healthy target을 가지는지.
     val healthCheckEntries = router.routes.map { route ->
@@ -60,11 +62,12 @@ fun main() {
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info("Application Gateway 종료 중...")
+        runCatching { serverSocket.close() }
         executor.shutdown()
         if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
             executor.shutdownNow()
         }
-        serverSocket.close()
+        connectionPool.shutdown()
     })
 
     while (true) {

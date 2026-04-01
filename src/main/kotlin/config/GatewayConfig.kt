@@ -8,12 +8,22 @@ data class GatewayProperties(
     val port: Int = 9000,
     val threadPoolSize: Int = 200,
     val healthCheck: HealthCheckConfig = HealthCheckConfig(),
+    val connectionPool: ConnectionPoolConfig = ConnectionPoolConfig(),
     val routes: List<RouteConfig> = emptyList()
 )
 
 data class HealthCheckConfig(
     val intervalMs: Long = 5_000,
     val unhealthyThreshold: Int = 2
+)
+
+data class ConnectionPoolConfig(
+    val minPoolSize: Int = 5,
+    val maxPoolSize: Int = 30,
+    val borrowTimeoutMs: Long = 3_000,
+    val idleTimeoutMs: Long = 30_000,
+    val connectTimeoutMs: Int = 3_000,
+    val evictIntervalMs: Long = 10_000
 )
 
 sealed class HealthCheckStrategyConfig {
@@ -57,3 +67,4 @@ data class TargetConfig(
         }
     }
 }
+

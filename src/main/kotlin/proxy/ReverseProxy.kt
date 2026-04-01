@@ -5,15 +5,15 @@ import gateway.http.HttpParser
 import gateway.http.HttpRequest
 import gateway.http.HttpResponse
 import gateway.http.HttpWriter
+import gateway.pool.ConnectionPoolException
+import gateway.pool.UpstreamConnectionPool
 import org.slf4j.LoggerFactory
 import java.net.ConnectException
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.SocketTimeoutException
 import java.io.IOException
 
 class ReverseProxy(
-    private val connectTimeoutMs: Int = 3000,
+    private val connectionPool: UpstreamConnectionPool,
     private val readTimeoutMs: Int = 5000
 ) {
     private val logger = LoggerFactory.getLogger(ReverseProxy::class.java)
@@ -21,19 +21,33 @@ class ReverseProxy(
     fun forward(request: HttpRequest, target: TargetConfig, prefixPath: String = ""): HttpResponse {
         val upstream = "${target.host}:${target.port}"
         val upstreamRequest = buildUpstreamRequest(request = request, prefixPath = prefixPath, target = target)
-        return sendToUpstream(upstream = upstream, target = target, request = upstreamRequest)
+
+        return runCatching { sendToUpstream(upstreamRequest, target, upstream) }
+            .getOrElse { handleUpstreamError(it, upstream) }
     }
+
+    private fun sendToUpstream(request: HttpRequest, target: TargetConfig, upstream: String): HttpResponse =
+        connectionPool.useConnection(target) { entry ->
+            entry.socket.soTimeout = readTimeoutMs
+            HttpWriter.writeRequest(entry.socket.getOutputStream(), request)
+            val response = HttpParser.parseResponse(entry.socket.getInputStream())
+
+            val requestId = request.getHeader("X-Request-Id") ?: "-"
+            logger.info("[{}] {} {} → {} {}", requestId, request.method, request.path, upstream, response.statusCode)
+
+            if (response.headers["Connection"]?.lowercase() == "close") {
+                entry.close()
+            }
+            response
+        }
 
     private fun buildUpstreamRequest(
         request: HttpRequest,
         target: TargetConfig,
         prefixPath: String
     ): HttpRequest {
-//        upstream host 지정
         request.setHeader("Host", "${target.host}:${target.port}")
-//        socket 응답 후 커넥션 제거 (connection pool + keep-alive로 개선 고민)
-        request.setHeader("Connection", "close")
-//        proxy 관여를 통해 유실되는 정보 보존
+        request.setHeader("Connection", "keep-alive")
         request.setHeader("Forwarded", "for=${request.clientIp};proto=http;by=quizgo-gateway")
 
         return if (prefixPath.isNotEmpty()) {
@@ -43,27 +57,12 @@ class ReverseProxy(
         }
     }
 
-    private fun sendToUpstream(
-        request: HttpRequest,
-        target: TargetConfig,
-        upstream: String
-    ): HttpResponse = runCatching {
-//        upstream, TCP 연결 후 요청 reverse proxy
-        val socket = Socket().apply {
-            connect(InetSocketAddress(target.host, target.port), connectTimeoutMs)
-            soTimeout = readTimeoutMs
-        }
-
-        socket.use { sock ->
-            HttpWriter.writeRequest(sock.getOutputStream(), request)
-            val response = HttpParser.parseResponse(sock.getInputStream())
-            val requestId = request.getHeader("X-Request-Id") ?: "-"
-            logger.info("[{}] {} {} → {}  {}", requestId, request.method, request.path, upstream, response.statusCode)
-            response
-        }
-    }.getOrElse { e -> handleUpstreamError(e, upstream) }
-
     private fun handleUpstreamError(e: Throwable, upstream: String): HttpResponse = when (e) {
+        is ConnectionPoolException -> {
+            logger.warn("커넥션 풀 고갈: {} — {}", upstream, e.message)
+            HttpResponse.serviceUnavailable()
+        }
+
         is ConnectException -> {
             logger.error("Upstream 연결 실패: {} — {}", upstream, e.message)
             HttpResponse.badGateway()
@@ -83,5 +82,4 @@ class ReverseProxy(
 
         else -> throw e
     }
-
 }
