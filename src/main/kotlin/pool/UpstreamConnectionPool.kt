@@ -120,8 +120,8 @@ class UpstreamConnectionPool(
 
     private fun PooledConnection.releaseToPool(target: TargetConfig) = when {
         !isAlive() -> close()
-        !poolFor(target).offerFirst(this.apply { markLastUsed() })
-            .also { logger.debug("풀 용량 초과, 커넥션 폐기: {}:{}", target.host, target.port) } -> {
+        !poolFor(target).offerFirst(this.apply { markLastUsed() }) -> {
+            logger.debug("풀 용량 초과, 커넥션 폐기: {}:{}", target.host, target.port)
             close()
         }
 
