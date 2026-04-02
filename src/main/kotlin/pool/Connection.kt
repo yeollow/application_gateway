@@ -2,7 +2,7 @@ package gateway.pool
 
 import java.net.Socket
 
-class PooledConnection(
+class Connection(
     val socket: Socket,
     val createdAt: Long = System.currentTimeMillis()
 ) {

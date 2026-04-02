@@ -18,7 +18,7 @@ class UpstreamConnectionPool(
 ) {
     private val logger = LoggerFactory.getLogger(UpstreamConnectionPool::class.java)
 
-    private val pools = ConcurrentHashMap<TargetConfig, LinkedBlockingDeque<PooledConnection>>()
+    private val pools = ConcurrentHashMap<TargetConfig, LinkedBlockingDeque<Connection>>()
     private val semaphores = ConcurrentHashMap<TargetConfig, Semaphore>()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "pool-evictor").apply { isDaemon = true }
@@ -36,7 +36,7 @@ class UpstreamConnectionPool(
         )
     }
 
-    fun <T> useConnection(target: TargetConfig, retries: Int = 1, action: (PooledConnection) -> T): T {
+    fun <T> useConnection(target: TargetConfig, retries: Int = 1, action: (Connection) -> T): T {
         val connection = borrow(target)
 
         return runCatching { action(connection) }
@@ -59,7 +59,7 @@ class UpstreamConnectionPool(
     private fun semaphoreFor(target: TargetConfig): Semaphore =
         semaphores.computeIfAbsent(target) { Semaphore(config.maxPoolSize) }
 
-    private fun borrow(target: TargetConfig): PooledConnection {
+    private fun borrow(target: TargetConfig): Connection {
         // target 별 동시 connection 상한 Semaphore 제어, timeout 시점 까지 대기 후 connection 획득 시도
         acquirePermit(target)
 
@@ -71,13 +71,13 @@ class UpstreamConnectionPool(
             "target=${target.host}:${target.port}, maxPoolSize=${config.maxPoolSize}"
         )
 
-    private fun poolFor(target: TargetConfig): LinkedBlockingDeque<PooledConnection> =
+    private fun poolFor(target: TargetConfig): LinkedBlockingDeque<Connection> =
         pools.computeIfAbsent(target) { LinkedBlockingDeque(config.maxPoolSize) }
 
-    private fun borrowFromPool(target: TargetConfig): PooledConnection =
+    private fun borrowFromPool(target: TargetConfig): Connection =
         findReusableConnection(target) ?: createConnection(target)
 
-    private fun findReusableConnection(target: TargetConfig): PooledConnection? {
+    private fun findReusableConnection(target: TargetConfig): Connection? {
         val deque = poolFor(target)
 
         generateSequence { deque.pollFirst() }.forEach { connection ->
@@ -91,20 +91,20 @@ class UpstreamConnectionPool(
         return null
     }
 
-    private fun createConnection(target: TargetConfig): PooledConnection {
+    private fun createConnection(target: TargetConfig): Connection {
         val socket = Socket().apply {
             connect(InetSocketAddress(target.host, target.port), config.connectTimeoutMs)
         }.also {
             logger.debug("새 커넥션 생성: {}:{}", target.host, target.port)
         }
 
-        return PooledConnection(socket = socket)
+        return Connection(socket = socket)
     }
 
-    private fun release(target: TargetConfig, connection: PooledConnection) =
+    private fun release(target: TargetConfig, connection: Connection) =
         withPermit(target) { connection.releaseToPool(target) }
 
-    private fun invalidate(target: TargetConfig, connection: PooledConnection) =
+    private fun invalidate(target: TargetConfig, connection: Connection) =
         withPermit(target) { connection.close() }
 
     //    반드시 Semaphore 접근 permit을 반환을 보장하는 inline 고차 함수
@@ -118,7 +118,7 @@ class UpstreamConnectionPool(
         }
     }
 
-    private fun PooledConnection.releaseToPool(target: TargetConfig) = when {
+    private fun Connection.releaseToPool(target: TargetConfig) = when {
         !isAlive() -> close()
         !poolFor(target).offerFirst(this.apply { markLastUsed() }) -> {
             logger.debug("풀 용량 초과, 커넥션 폐기: {}:{}", target.host, target.port)
