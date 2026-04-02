@@ -21,6 +21,14 @@ class HealthChecker(
         logger.info("HealthChecker 시작: interval={}ms, threshold={}", config.intervalMs, config.unhealthyThreshold)
     }
 
+    fun shutdown() {
+        scheduler.shutdown()
+        if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+            scheduler.shutdownNow()
+        }
+        logger.info("HealthChecker 종료")
+    }
+
     private fun checkAll() {
         runCatching {
             entries.forEach { entry ->

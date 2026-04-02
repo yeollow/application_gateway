@@ -36,13 +36,14 @@ class GatewayServer(private val properties: GatewayProperties) {
     private val filters: List<Filter>
     private val connectionPool: UpstreamConnectionPool = UpstreamConnectionPool(properties.connectionPool)
     private val proxy: ReverseProxy = ReverseProxy(connectionPool)
+    private val healthChecker: HealthChecker
     private val executor: ThreadPoolExecutor
 
     init {
         val healthCheckEntries = router.routes.map { route ->
             HealthCheckEntry(route.config, route.healthManager)
         }
-        HealthChecker(healthCheckEntries, properties.healthCheck)
+        healthChecker = HealthChecker(healthCheckEntries, properties.healthCheck)
 
         filters = FilterChainFactory.create()
         logger.info("Filter pipeline: {}", filters.map { it::class.simpleName })
@@ -74,6 +75,7 @@ class GatewayServer(private val properties: GatewayProperties) {
                 executor.shutdownNow()
             }
 
+            healthChecker.shutdown()
             connectionPool.shutdown()
         })
 
@@ -91,7 +93,10 @@ class GatewayServer(private val properties: GatewayProperties) {
                 }
             } catch (e: RejectedExecutionException) {
                 logger.warn("스레드 풀 포화, 연결 거부: clientIp={}", clientIp)
-                runCatching { clientSocket.close() }
+                runCatching {
+                    HttpWriter.write(clientSocket.getOutputStream(), HttpResponse.serviceUnavailable())
+                    clientSocket.close()
+                }
             }
         }
     }
