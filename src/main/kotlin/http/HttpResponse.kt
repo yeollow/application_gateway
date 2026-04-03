@@ -56,5 +56,13 @@ data class HttpResponse(
 //        https://datatracker.ietf.org/doc/html/rfc9110#name-501-not-implemented, Not Implemented
         fun notImplemented(method: String) =
             json(501, "Not Implemented", """{"error":"Not Implemented","message":"HTTP method not supported: $method"}""")
+
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-408-request-timeout, Request Timeout
+        fun requestTimeout() =
+            json(408, "Request Timeout", """{"error":"Request Timeout","message":"Client did not send a complete request in time"}""")
+
+//        https://datatracker.ietf.org/doc/html/rfc9110#name-503-service-unavailable, Service Unavailable
+        fun serviceUnavailable() =
+            json(503, "Service Unavailable", """{"error":"Service Unavailable","message":"No healthy upstream targets available"}""")
     }
 }

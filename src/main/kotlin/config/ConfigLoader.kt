@@ -9,7 +9,7 @@ object ConfigLoader {
             id = "quizgo-game-api",
             path = "/**",
             prefixPath = "/api/v1",
-            targets = listOf("localhost:8080")
+            targets = listOf("localhost:8080","localhost:8081","localhost:8082")
         )
     )
 
@@ -17,11 +17,13 @@ object ConfigLoader {
         id: String,
         path: String,
         targets: List<String>,
-        prefixPath: String = ""
+        prefixPath: String = "",
+        healthCheck: HealthCheckStrategyConfig = HealthCheckStrategyConfig.Tcp()
     ) = RouteConfig(
         id = id,
         pathPattern = path,
         prefixPath = prefixPath,
-        targets = targets.map { TargetConfig.parse(it) }
+        targets = targets.map { TargetConfig.parse(it) },
+        healthCheck = healthCheck
     )
 }

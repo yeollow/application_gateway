@@ -14,8 +14,12 @@ object HttpParser {
 
     private const val MAX_BODY_SIZE = 1024 * 1024 // 1MB
     private const val MAX_REQUEST_LINE_LENGTH = 8320 // 8KB URI + method/version 여유분 (128bytes)
-    private val ALLOWED_METHODS = setOf("GET", "POST")
+    private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
     private val MAX_METHOD_LENGTH = ALLOWED_METHODS.maxOf { it.length }
+
+    private const val EOF = -1
+    private val CR = '\r'.code
+    private val LF = '\n'.code
 
     fun parse(inputStream: InputStream): HttpRequest {
         val stream = BufferedInputStream(inputStream)
@@ -24,8 +28,7 @@ object HttpParser {
 //              구체적인 길이 제한에 대한 표준 없음. Nginx 8KB 기본값 적용
 //              https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers
 //              파싱 전에 Request-Line 길이를 제한하여, 초대형 URI로 인한 메모리 낭비를 방지
-        val requestLine = readLine(stream, MAX_REQUEST_LINE_LENGTH)
-            ?: throw HttpParseException("빈 요청: Request-Line이 없습니다")
+        val requestLine = readRequestLine(stream)
 
         val (method, path, version) = parseRequestLine(requestLine)
 //        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, 구현된 method보다 긴 method는 501 Not Implemented
@@ -36,7 +39,7 @@ object HttpParser {
         if (method !in ALLOWED_METHODS) {
             throw MethodNotAllowedException("허용되지 않는 HTTP Method: $method")
         }
-        val headers = parseHeaders(stream)
+        val headers = parseRequestHeaders(stream)
 
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
         if (contentLength > MAX_BODY_SIZE) {
@@ -78,6 +81,29 @@ object HttpParser {
     }
 
     /**
+     * Request-Line을 읽는다.
+     *
+     * Request-Line 이전 빈 줄 처리 (RFC 9112 Section 2.2):
+     *   - 빈 줄 1줄까지 무시 (일부 클라이언트의 불필요한 CRLF 허용)
+     *   - 빈 줄 2줄 이상 → 400
+     * Request-Line이 없으면 → 400
+     */
+    private fun readRequestLine(stream: BufferedInputStream): String {
+        val line = readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH)
+
+//        첫 줄이 비어있지 않으면 그대로 Request-Line
+        if (line.isNotEmpty()) return line
+
+//        빈 줄 1회는 허용 (RFC 9112 Section 2.2, HTTP/1.0 호환)
+        return readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH)
+            .takeIf { it.isNotEmpty() }
+            ?: throw HttpParseException("Request-Line 이전 빈 줄이 2줄 이상입니다")
+    }
+
+    private fun readLineOrThrow(stream: BufferedInputStream, maxLength: Int = 0): String =
+        readLine(stream, maxLength) ?: throw HttpParseException("빈 요청: Request-Line이 없습니다")
+
+    /**
      * Request-Line 파싱
      * https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, HTTP/1.1 Message
      * Method Request-Target HTTP-Version
@@ -92,9 +118,20 @@ object HttpParser {
     }
 
     /**
-     * Header-Fields 파싱
-     * https://datatracker.ietf.org/doc/html/rfc9112#name-message-format, Message Format
-     * 빈 줄(\r\n)을 만나면 종료.
+     * 요청 Header-Fields 파싱
+     *
+     * 검증: Host 누락/중복 → 400
+     */
+    private fun parseRequestHeaders(stream: BufferedInputStream): MutableMap<String, String> = parseHeaders(stream)
+        .takeIf { "host" in it }
+        ?: throw HttpParseException("Host 헤더가 누락되었습니다.")
+
+
+    /**
+     * Header-Fields 파싱 (요청/응답 공통)
+     * https://datatracker.ietf.org/doc/html/rfc9112#name-field-syntax
+     *
+     * 빈 줄(CRLF)을 만나면 헤더 섹션 종료.
      */
     private fun parseHeaders(stream: BufferedInputStream): MutableMap<String, String> {
         val headers = mutableMapOf<String, String>()
@@ -103,15 +140,48 @@ object HttpParser {
             val line = readLine(stream) ?: break
             if (line.isEmpty()) break
 
-            val colonIndex = line.indexOf(':')
-            if (colonIndex > 0) {
-                val key = line.substring(0, colonIndex).trim().lowercase()
-                val value = line.substring(colonIndex + 1).trim()
-                headers[key] = value
+            val (key, value) = parseHeaderField(line)
+
+//            Host 헤더 중복 검증 — 즉시 거부 (RFC 9112 Section 3.2)
+            if (key == "host" && key in headers) {
+                throw HttpParseException("Host 헤더가 2개 이상입니다")
             }
+//            동일 헤더
+            headers[key] = value
         }
 
         return headers
+    }
+
+    /**
+     * 단일 헤더 줄을 파싱한다.
+     *
+     * 형식: field-name ":" OWS field-value OWS
+     * 검증:
+     *   - obs-fold (줄이 SP/HTAB으로 시작) → 400
+     *   - field-name과 ":" 사이 공백 → 400
+     *   - 콜론 없음 → 400
+     */
+    private fun parseHeaderField(line: String): Pair<String, String> {
+//        obs-fold: HTTP/1.0 줄 접기 문법 — 폐기됨, Request Smuggling 벡터
+        if (line[0] == ' ' || line[0] == '\t') {
+            throw HttpParseException("obs-fold (줄 접기)는 허용되지 않습니다")
+        }
+
+        val colonIndex = line.indexOf(':')
+        if (colonIndex <= 0) {
+            throw HttpParseException("잘못된 헤더 형식: $line")
+        }
+
+//        "Content-Type : value" → field-name 뒤 공백은 허용하지 않음
+        val fieldName = line.substring(0, colonIndex)
+        if (fieldName.endsWith(' ') || fieldName.endsWith('\t')) {
+            throw HttpParseException("헤더 field-name과 ':' 사이에 공백이 있습니다: $line")
+        }
+
+        val key = fieldName.lowercase()
+        val value = line.substring(colonIndex + 1).trim()
+        return key to value
     }
 
     /**
@@ -141,11 +211,11 @@ object HttpParser {
      */
     private fun readResponseBody(stream: BufferedInputStream, headers: Map<String, String>): String {
 //        https://www.rfc-editor.org/rfc/rfc9112#name-transfer-encoding, Content-Length와 Transfer-Encoding이 모두 포함된 요청은 거부하거나 Transfer-Encoding만을 기준으로 처리.
-/*
-// 본문 내용
-A server MAY reject a request that contains both Content-Length and Transfer-Encoding or process such a request in accordance with the Transfer-Encoding alone.
-Regardless, the server MUST close the connection after responding to such a request to avoid the potential attacks.
- */
+        /*
+        // 본문 내용
+        A server MAY reject a request that contains both Content-Length and Transfer-Encoding or process such a request in accordance with the Transfer-Encoding alone.
+        Regardless, the server MUST close the connection after responding to such a request to avoid the potential attacks.
+         */
         val contentLength = headers["content-length"]?.toIntOrNull()
         val transferEncoding = headers["transfer-encoding"]
 
@@ -154,6 +224,7 @@ Regardless, the server MUST close the connection after responding to such a requ
             contentLength != null && contentLength > 0 -> {
                 String(readExactBytes(stream, contentLength), Charsets.UTF_8)
             }
+
             else -> ""
         }
     }
@@ -181,29 +252,43 @@ Regardless, the server MUST close the connection after responding to such a requ
     }
 
     /**
-     * InputStream에서 \r\n을 구분자로 한 줄을 읽는다 (ASCII).
+     * InputStream에서 한 줄을 바이트 레벨로 읽는다.
+     *
+     * 개행 처리 (RFC 9112):
+     *   - CRLF (\r\n): 표준 개행
+     *   - LF 단독 (\n): 허용 — CRLF와 동일하게 줄 구분자로 처리
+     *   - CR 단독 (\r 뒤에 \n이 아닌 바이트): 허용하지 않음 → 400
      */
     private fun readLine(stream: BufferedInputStream, maxLength: Int = 0): String? {
         val buffer = ByteArrayOutputStream()
-        var prev = -1
 
         while (true) {
-            val current = stream.read()
-            if (current == -1) {
-                return if (buffer.size() == 0) null
-                else buffer.toString(Charsets.US_ASCII.name())
+            val byte = stream.read()
+
+            when (byte) {
+                EOF -> return buffer.toAsciiString()
+                    .takeIf { it.isNotEmpty() }
+
+                LF -> return buffer.toAsciiString()
+                CR -> {
+                    if (stream.read() != LF)
+                        throw HttpParseException("Bare CR은 허용되지 않습니다")
+
+                    return buffer.toAsciiString()
+                }
+
+                else -> {
+                    buffer.write(byte)
+                    if (maxLength > 0 && buffer.size() > maxLength)
+                        throw UriTooLongException("줄 길이 초과 (최대: ${maxLength}바이트)")
+                }
             }
-            if (prev == '\r'.code && current == '\n'.code) {
-                val bytes = buffer.toByteArray()
-                return String(bytes, 0, bytes.size - 1, Charsets.US_ASCII)
-            }
-            buffer.write(current)
-            if (maxLength > 0 && buffer.size() > maxLength) {
-                throw UriTooLongException("Request-Line 길이 초과 (최대: ${maxLength}자)")
-            }
-            prev = current
         }
     }
+
+    //    A recipient MUST parse an HTTP message as a sequence of octets in an encoding that is a superset of US-ASCII (RFC 9112 Message Parsing section, 2.2)
+    private fun ByteArrayOutputStream.toAsciiString(): String =
+        String(this.toByteArray(), Charsets.US_ASCII)
 
     /**
      * InputStream에서 정확히 length 바이트를 읽는다.

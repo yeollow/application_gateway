@@ -21,8 +21,7 @@ import java.time.format.DateTimeFormatter
  *   "method": "POST",
  *   "path": "/api/v1/topics/15/complete",
  *   "statusCode": 200,
- *   "elapsedMs": 142,
- *   "userId": "123"
+ *   "elapsedMs": 142
  * }
  */
 class AccessLogFilter : Filter {
@@ -55,7 +54,6 @@ class AccessLogFilter : Filter {
             "path" to request.path,
             "statusCode" to response.statusCode,
             "elapsedMs" to elapsedMs,
-            "userId" to (request.getHeader("X-User-Id") ?: "-"),
         )
 
 //        https://datatracker.ietf.org/doc/html/rfc8259#section-4, RFC 8259 JSON Object는 중괄호로 감싸고 name / value 쌍을 쉼표로 구분하는 구조.
