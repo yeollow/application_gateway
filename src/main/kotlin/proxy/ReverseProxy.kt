@@ -18,11 +18,11 @@ class ReverseProxy(
 ) {
     private val logger = LoggerFactory.getLogger(ReverseProxy::class.java)
 
-    fun forward(request: HttpRequest, target: TargetConfig, prefixPath: String = ""): HttpResponse {
+    fun forward(request: HttpRequest, target: TargetConfig): HttpResponse {
         val upstream = "${target.host}:${target.port}"
-        val upstreamRequest = buildUpstreamRequest(request = request, prefixPath = prefixPath, target = target)
+        setUpstreamHeaders(request, target)
 
-        return runCatching { sendToUpstream(upstreamRequest, target, upstream) }
+        return runCatching { sendToUpstream(request, target, upstream) }
             .getOrElse { handleUpstreamError(it, upstream) }
     }
 
@@ -41,20 +41,10 @@ class ReverseProxy(
             response
         }
 
-    private fun buildUpstreamRequest(
-        request: HttpRequest,
-        target: TargetConfig,
-        prefixPath: String
-    ): HttpRequest {
+    private fun setUpstreamHeaders(request: HttpRequest, target: TargetConfig) {
         request.setHeader("Host", "${target.host}:${target.port}")
         request.setHeader("Connection", "keep-alive")
         request.setHeader("Forwarded", "for=${request.clientIp};proto=http;by=quizgo-gateway")
-
-        return if (prefixPath.isNotEmpty()) {
-            request.copy(path = prefixPath + request.path)
-        } else {
-            request
-        }
     }
 
     private fun handleUpstreamError(e: Throwable, upstream: String): HttpResponse = when (e) {

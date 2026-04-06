@@ -23,6 +23,15 @@ class Route(
 
     fun matches(path: String): Boolean = pathRegex.matches(path)
 
+    fun rewritePath(path: String): String {
+        val staticPrefix = pathPattern.replace("/**", "")
+            .replace("/*", "")
+        val strippedPath = path.removePrefix(staticPrefix)
+            .ifEmpty { "/" }
+
+        return prefixPath + strippedPath
+    }
+
     fun chooseTarget(): TargetConfig? =
         healthManager.getHealthyTargets()
             .ifEmpty { return null }

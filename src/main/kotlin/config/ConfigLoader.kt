@@ -6,10 +6,10 @@ object ConfigLoader {
 
     private fun routes(): List<RouteConfig> = listOf(
         routeConfig(
-            id = "quizgo-game-api",
-            path = "/**",
+            id = "game-api",
+            path = "/game/**",
             prefixPath = "/api/v1",
-            targets = listOf("localhost:8080","localhost:8081","localhost:8082")
+            targets = listOf("localhost:8080", "localhost:8081", "localhost:8082")
         )
     )
 

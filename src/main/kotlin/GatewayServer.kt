@@ -136,14 +136,13 @@ class GatewayServer(private val properties: GatewayProperties) {
     }
 
     private fun handleRouting(request: HttpRequest): HttpResponse {
-        // 요청 경로에 매칭되는 라우트 검색 (longest prefix match)
         val route = router.match(request.path)
             ?: return HttpResponse.notFound()
-        // 라우트 내 healthy 타겟에서 LoadBalancer로 upstream target 선택 (round-robin)
+        request.path = route.rewritePath(request.path)
         val target = route.chooseTarget()
             ?: return HttpResponse.serviceUnavailable()
-        // upstream 서버로 요청 전달 (prefixPath 경로 변환 포함)
-        return proxy.forward(request = request, prefixPath = route.prefixPath, target = target)
+
+        return proxy.forward(request, target)
     }
 
     private fun handleRequestError(e: Throwable): HttpResponse = when (e) {

@@ -2,7 +2,7 @@ package gateway.http
 
 data class HttpRequest(
     val method: String,
-    val path: String,       // request-target
+    var path: String,       // request-target
     val httpVersion: String,
     val headers: MutableMap<String, String>,
     val body: String = "",
