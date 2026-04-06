@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # 게이트웨이 애플리케이션 메트릭 수집
+  # host.docker.internal은 Docker 컨테이너에서 호스트 머신을 가리킵니다.
+  # 게이트웨이가 노출하는 메트릭 엔드포인트 포트에 맞게 수정하세요.
+  - job_name: "gateway"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
