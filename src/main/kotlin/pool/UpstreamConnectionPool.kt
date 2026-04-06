@@ -131,8 +131,11 @@ class UpstreamConnectionPool(
     //    모든 target 별 connection pool에서 idle 상태로 timeout 이상 대기했거나 살아있지 않는 connection을 모두 제거
     private fun evictExpired() {
         pools.forEach { (target, deque) ->
+            val removable = deque.size - config.minPoolSize
+            if (removable <= 0) return@forEach
+
             deque.filter { it.isIdleExpired(config.idleTimeoutMs) || !it.isAlive() }
-                .takeWhile { deque.size > config.minPoolSize }
+                .take(removable)
                 .forEach { connection ->
                     deque.remove(connection).also {
                         logger.debug("유휴 커넥션 제거: {}:{}", target.host, target.port)
