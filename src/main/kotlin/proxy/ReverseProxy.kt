@@ -8,9 +8,7 @@ import gateway.http.HttpWriter
 import gateway.pool.ConnectionPoolException
 import gateway.pool.UpstreamConnectionPool
 import org.slf4j.LoggerFactory
-import java.net.ConnectException
 import java.net.SocketTimeoutException
-import java.io.IOException
 
 class ReverseProxy(
     private val connectionPool: UpstreamConnectionPool,
@@ -53,23 +51,14 @@ class ReverseProxy(
             HttpResponse.serviceUnavailable()
         }
 
-        is ConnectException -> {
-            logger.error("Upstream 연결 실패: {} — {}", upstream, e.message)
-            HttpResponse.badGateway()
-        }
-
         is SocketTimeoutException -> {
             logger.error("Upstream 응답 타임아웃: {} — {}", upstream, e.message)
             HttpResponse.gatewayTimeout()
         }
 
-        is IOException -> {
-            logger.error("Upstream 통신 오류: {} — {}", upstream, e.message)
-            HttpResponse.badGateway(
-                """{"error":"Bad Gateway","message":"Upstream communication error: ${e.message}"}"""
-            )
+        else -> {
+            logger.error("Upstream 도달 불가: {} — {}", upstream, e.message)
+            throw UpstreamUnreachableException("$upstream: ${e.message}")
         }
-
-        else -> throw e
     }
 }

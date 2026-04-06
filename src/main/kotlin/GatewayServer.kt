@@ -19,6 +19,7 @@ import gateway.pool.UpstreamConnectionPool
 import gateway.proxy.ReverseProxy
 import gateway.routing.Router
 import org.slf4j.LoggerFactory
+import gateway.proxy.UpstreamUnreachableException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -139,10 +140,19 @@ class GatewayServer(private val properties: GatewayProperties) {
         val route = router.match(request.path)
             ?: return HttpResponse.notFound()
         request.path = route.rewritePath(request.path)
-        val target = route.chooseTarget()
-            ?: return HttpResponse.serviceUnavailable()
 
-        return proxy.forward(request, target)
+        generateSequence { route.chooseTarget() }
+            .forEach { target ->
+                try {
+                    return proxy.forward(request, target)
+                } catch (e: UpstreamUnreachableException) {
+                    route.healthManager.markUnhealthy(target).also {
+                        logger.warn("Upstream 도달 불가, 다른 타겟으로 재시도: {}:{} — {}", target.host, target.port, e.message)
+                    }
+                }
+            }
+
+        return HttpResponse.serviceUnavailable()
     }
 
     private fun handleRequestError(e: Throwable): HttpResponse = when (e) {
