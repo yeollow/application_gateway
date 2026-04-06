@@ -3,6 +3,7 @@ package gateway.http
 import java.io.ByteArrayOutputStream
 import java.io.BufferedInputStream
 import java.io.InputStream
+import java.net.SocketTimeoutException
 
 /**
  * HTTP/1.1 파서 (RFC 9112)
@@ -16,19 +17,21 @@ object HttpParser {
     private const val MAX_REQUEST_LINE_LENGTH = 8320 // 8KB URI + method/version 여유분 (128bytes)
     private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
     private val MAX_METHOD_LENGTH = ALLOWED_METHODS.maxOf { it.length }
+    private const val PARSE_DEADLINE_MS = 60_000L
 
     private const val EOF = -1
     private val CR = '\r'.code
     private val LF = '\n'.code
 
     fun parse(inputStream: InputStream): HttpRequest {
+        val deadlineNanos = System.nanoTime() + PARSE_DEADLINE_MS * 1_000_000L
         val stream = BufferedInputStream(inputStream)
 
         //        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, URI가 너무 긴 경우 414 URI Too Long
 //              구체적인 길이 제한에 대한 표준 없음. Nginx 8KB 기본값 적용
 //              https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers
 //              파싱 전에 Request-Line 길이를 제한하여, 초대형 URI로 인한 메모리 낭비를 방지
-        val requestLine = readRequestLine(stream)
+        val requestLine = readRequestLine(stream, deadlineNanos)
 
         val (method, path, version) = parseRequestLine(requestLine)
 //        https://datatracker.ietf.org/doc/html/rfc9112#name-request-line, 구현된 method보다 긴 method는 501 Not Implemented
@@ -39,13 +42,13 @@ object HttpParser {
         if (method !in ALLOWED_METHODS) {
             throw MethodNotAllowedException("허용되지 않는 HTTP Method: $method")
         }
-        val headers = parseRequestHeaders(stream)
+        val headers = parseRequestHeaders(stream, deadlineNanos)
 
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
         if (contentLength > MAX_BODY_SIZE) {
             throw ContentTooLargeException("요청 본문 크기 초과: ${contentLength}bytes (최대: ${MAX_BODY_SIZE}bytes)")
         }
-        val bodyBytes = readExactBytes(stream, contentLength)
+        val bodyBytes = readExactBytes(stream, contentLength, deadlineNanos)
         val body = String(bodyBytes, Charsets.UTF_8)
 
         return HttpRequest(
@@ -88,20 +91,20 @@ object HttpParser {
      *   - 빈 줄 2줄 이상 → 400
      * Request-Line이 없으면 → 400
      */
-    private fun readRequestLine(stream: BufferedInputStream): String {
-        val line = readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH)
+    private fun readRequestLine(stream: BufferedInputStream, deadlineNanos: Long): String {
+        val line = readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH, deadlineNanos)
 
 //        첫 줄이 비어있지 않으면 그대로 Request-Line
         if (line.isNotEmpty()) return line
 
 //        빈 줄 1회는 허용 (RFC 9112 Section 2.2, HTTP/1.0 호환)
-        return readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH)
+        return readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH, deadlineNanos)
             .takeIf { it.isNotEmpty() }
             ?: throw HttpParseException("Request-Line 이전 빈 줄이 2줄 이상입니다")
     }
 
-    private fun readLineOrThrow(stream: BufferedInputStream, maxLength: Int = 0): String =
-        readLine(stream, maxLength) ?: throw HttpParseException("빈 요청: Request-Line이 없습니다")
+    private fun readLineOrThrow(stream: BufferedInputStream, maxLength: Int = 0, deadlineNanos: Long = 0): String =
+        readLine(stream, maxLength, deadlineNanos) ?: throw HttpParseException("빈 요청: Request-Line이 없습니다")
 
     /**
      * Request-Line 파싱
@@ -122,9 +125,10 @@ object HttpParser {
      *
      * 검증: Host 누락/중복 → 400
      */
-    private fun parseRequestHeaders(stream: BufferedInputStream): MutableMap<String, String> = parseHeaders(stream)
-        .takeIf { "host" in it }
-        ?: throw HttpParseException("Host 헤더가 누락되었습니다.")
+    private fun parseRequestHeaders(stream: BufferedInputStream, deadlineNanos: Long): MutableMap<String, String> =
+        parseHeaders(stream, deadlineNanos)
+            .takeIf { "host" in it }
+            ?: throw HttpParseException("Host 헤더가 누락되었습니다.")
 
 
     /**
@@ -133,11 +137,11 @@ object HttpParser {
      *
      * 빈 줄(CRLF)을 만나면 헤더 섹션 종료.
      */
-    private fun parseHeaders(stream: BufferedInputStream): MutableMap<String, String> {
+    private fun parseHeaders(stream: BufferedInputStream, deadlineNanos: Long = 0): MutableMap<String, String> {
         val headers = mutableMapOf<String, String>()
 
         while (true) {
-            val line = readLine(stream) ?: break
+            val line = readLine(stream, deadlineNanos = deadlineNanos) ?: break
             if (line.isEmpty()) break
 
             val (key, value) = parseHeaderField(line)
@@ -259,10 +263,17 @@ object HttpParser {
      *   - LF 단독 (\n): 허용 — CRLF와 동일하게 줄 구분자로 처리
      *   - CR 단독 (\r 뒤에 \n이 아닌 바이트): 허용하지 않음 → 400
      */
-    private fun readLine(stream: BufferedInputStream, maxLength: Int = 0): String? {
+    private fun checkDeadline(deadlineNanos: Long) {
+        if (deadlineNanos > 0 && System.nanoTime() > deadlineNanos) {
+            throw SocketTimeoutException("HTTP 파싱 전체 시간 초과")
+        }
+    }
+
+    private fun readLine(stream: BufferedInputStream, maxLength: Int = 0, deadlineNanos: Long = 0): String? {
         val buffer = ByteArrayOutputStream()
 
         while (true) {
+            checkDeadline(deadlineNanos)
             val byte = stream.read()
 
             when (byte) {
@@ -295,12 +306,13 @@ object HttpParser {
      * Content-Length는 바이트 수이므로 바이트 단위로 읽어야 멀티바이트 문자를 올바르게 처리한다.
      * https://datatracker.ietf.org/doc/html/rfc9110#name-content-length, content-length
      */
-    private fun readExactBytes(stream: BufferedInputStream, length: Int): ByteArray {
+    private fun readExactBytes(stream: BufferedInputStream, length: Int, deadlineNanos: Long = 0): ByteArray {
         if (length <= 0) return byteArrayOf()
 
         val buffer = ByteArray(length)
         var totalRead = 0
         while (totalRead < length) {
+            checkDeadline(deadlineNanos)
             val read = stream.read(buffer, totalRead, length - totalRead)
             if (read == -1) break
             totalRead += read
