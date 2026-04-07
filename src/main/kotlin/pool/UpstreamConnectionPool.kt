@@ -14,12 +14,14 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 class UpstreamConnectionPool(
-    private val config: ConnectionPoolConfig
+    private val config: ConnectionPoolConfig,
+    private val listener: ConnectionPoolListener
 ) {
     private val logger = LoggerFactory.getLogger(UpstreamConnectionPool::class.java)
 
-    private val pools = ConcurrentHashMap<TargetConfig, LinkedBlockingDeque<Connection>>()
-    private val semaphores = ConcurrentHashMap<TargetConfig, Semaphore>()
+    val pools = ConcurrentHashMap<TargetConfig, LinkedBlockingDeque<Connection>>()
+    val semaphores = ConcurrentHashMap<TargetConfig, Semaphore>()
+    val maxPoolSize: Int = config.maxPoolSize
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "pool-evictor").apply { isDaemon = true }
     }
@@ -30,7 +32,7 @@ class UpstreamConnectionPool(
         )
         logger.info(
             "UpstreamConnectionPool 시작: maxPoolSize={}, idleTimeout={}ms, evictInterval={}ms",
-            config.maxPoolSize,
+            maxPoolSize,
             config.idleTimeoutMs,
             config.evictIntervalMs
         )
@@ -57,22 +59,22 @@ class UpstreamConnectionPool(
         exception is IOException && exception !is SocketTimeoutException
 
     private fun semaphoreFor(target: TargetConfig): Semaphore =
-        semaphores.computeIfAbsent(target) { Semaphore(config.maxPoolSize) }
+        semaphores.computeIfAbsent(target) { Semaphore(maxPoolSize) }
 
     private fun borrow(target: TargetConfig): Connection {
-        // target 별 동시 connection 상한 Semaphore 제어, timeout 시점 까지 대기 후 connection 획득 시도
         acquirePermit(target)
 
         return runCatching { borrowFromPool(target) }.onFailure { semaphoreFor(target).release() }.getOrThrow()
     }
 
     private fun acquirePermit(target: TargetConfig) =
-        semaphoreFor(target).tryAcquire(config.borrowTimeoutMs, TimeUnit.MILLISECONDS) || throw ConnectionPoolException(
-            "target=${target.host}:${target.port}, maxPoolSize=${config.maxPoolSize}"
-        )
+        semaphoreFor(target).tryAcquire(config.borrowTimeoutMs, TimeUnit.MILLISECONDS) || run {
+            listener.onAcquireTimeout(target)
+            throw ConnectionPoolException("target=${target.host}:${target.port}, maxPoolSize=${maxPoolSize}")
+        }
 
     private fun poolFor(target: TargetConfig): LinkedBlockingDeque<Connection> =
-        pools.computeIfAbsent(target) { LinkedBlockingDeque(config.maxPoolSize) }
+        pools.computeIfAbsent(target) { LinkedBlockingDeque(maxPoolSize) }
 
     private fun borrowFromPool(target: TargetConfig): Connection =
         findReusableConnection(target) ?: createConnection(target)
@@ -95,6 +97,7 @@ class UpstreamConnectionPool(
         val socket = Socket().apply {
             connect(InetSocketAddress(target.host, target.port), config.connectTimeoutMs)
         }.also {
+            listener.onCreated(target)
             logger.debug("새 커넥션 생성: {}:{}", target.host, target.port)
         }
 
@@ -105,11 +108,11 @@ class UpstreamConnectionPool(
         withPermit(target) { connection.releaseToPool(target) }
 
     private fun invalidate(target: TargetConfig, connection: Connection) =
-        withPermit(target) { connection.close() }
+        withPermit(target) {
+            connection.close()
+            listener.onClosed(target)
+        }
 
-    //    반드시 Semaphore 접근 permit을 반환을 보장하는 inline 고차 함수
-//         - lambda를 parameter로 받아 자주 호출되는 경로에 작성하여 불필요한 람다 객체 생성을 제거
-//          release / invalidate는 connection 처리에만 집중
     private inline fun withPermit(target: TargetConfig, action: () -> Unit) {
         try {
             action()
@@ -128,7 +131,6 @@ class UpstreamConnectionPool(
         else -> Unit
     }
 
-    //    모든 target 별 connection pool에서 idle 상태로 timeout 이상 대기했거나 살아있지 않는 connection을 모두 제거
     private fun evictExpired() {
         pools.forEach { (target, deque) ->
             val removable = deque.size - config.minPoolSize
@@ -141,6 +143,7 @@ class UpstreamConnectionPool(
                         logger.debug("유휴 커넥션 제거: {}:{}", target.host, target.port)
                     }
                     connection.close()
+                    listener.onClosed(target)
                 }
         }
     }

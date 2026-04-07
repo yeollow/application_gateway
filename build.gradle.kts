@@ -18,6 +18,11 @@ dependencies {
     implementation("ch.qos.logback:logback-classic:1.5.3")
     implementation("org.slf4j:slf4j-api:2.0.12")
 
+    // Prometheus metrics
+    implementation("io.prometheus:prometheus-metrics-core:1.3.6")
+    implementation("io.prometheus:prometheus-metrics-instrumentation-jvm:1.3.6")
+    implementation("io.prometheus:prometheus-metrics-exporter-httpserver:1.3.6")
+
 
 }
 

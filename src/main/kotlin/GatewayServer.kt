@@ -15,9 +15,11 @@ import gateway.http.HttpParser
 import gateway.http.HttpRequest
 import gateway.http.HttpResponse
 import gateway.http.HttpWriter
+import gateway.metrics.GatewayMetrics
 import gateway.pool.UpstreamConnectionPool
 import gateway.proxy.ReverseProxy
 import gateway.routing.Router
+import io.prometheus.metrics.exporter.httpserver.HTTPServer
 import org.slf4j.LoggerFactory
 import gateway.proxy.UpstreamUnreachableException
 import java.net.ServerSocket
@@ -35,7 +37,9 @@ class GatewayServer(private val properties: GatewayProperties) {
     private val serverSocket: ServerSocket
     private val router: Router = Router(properties.routes)
     private val filters: List<Filter>
-    private val connectionPool: UpstreamConnectionPool = UpstreamConnectionPool(properties.connectionPool)
+    private val connectionPool: UpstreamConnectionPool = UpstreamConnectionPool(
+        properties.connectionPool, GatewayMetrics.createConnectionPoolListener()
+    )
     private val proxy: ReverseProxy = ReverseProxy(connectionPool)
     private val healthChecker: HealthChecker
     private val executor: ThreadPoolExecutor
@@ -58,6 +62,12 @@ class GatewayServer(private val properties: GatewayProperties) {
         )
 
         serverSocket = ServerSocket(properties.port)
+
+        GatewayMetrics.initialize(executor, connectionPool, router.routes)
+        HTTPServer.builder()
+            .port(properties.metricsPort)
+            .buildAndStart()
+        logger.info("Prometheus metrics endpoint started on port {}", properties.metricsPort)
     }
 
     fun start() {
@@ -93,6 +103,7 @@ class GatewayServer(private val properties: GatewayProperties) {
                     }
                 }
             } catch (e: RejectedExecutionException) {
+                GatewayMetrics.threadPoolRejectedTotal.inc()
                 logger.warn("스레드 풀 포화, 연결 거부: clientIp={}", clientIp)
                 runCatching {
                     HttpWriter.write(clientSocket.getOutputStream(), HttpResponse.serviceUnavailable())
@@ -109,23 +120,27 @@ class GatewayServer(private val properties: GatewayProperties) {
     ) {
 //        ServerSocket과 연결 수락된 Client와의 연결
         clientSocket.use { socket ->
-            // Slow HTTP 공격 방어: 개별 read() 호출에 3초 타임아웃 적용
             socket.soTimeout = 3000
             val output = socket.getOutputStream()
+            val startNanos = System.nanoTime()
 
-            val response = runCatching {
+            val (request, response) = runCatching {
                 val clientAddr = socket.inetAddress?.hostAddress ?: "unknown"
                 val request = HttpParser.parse(socket.getInputStream())
                     .copy(clientIp = clientAddr)
                 logger.debug(">>> Client 요청 수신: {} {} [client={}]", request.method, request.path, clientAddr)
 
-                // 필터 체인 실행, Filter 모두 검증 후 routing handler lambda 실행
-                FilterChain(filters, routingHandler)
-                    .proceed(request)
+                request to FilterChain(filters, routingHandler).proceed(request)
+            }.getOrElse { e -> null to handleRequestError(e) }
 
-            }.getOrElse { e -> handleRequestError(e) }
+            GatewayMetrics.requestDuration.observe((System.nanoTime() - startNanos) / 1_000_000_000.0)
+            GatewayMetrics.requestsTotal
+                .labelValues(
+                    response.statusCode.toString(),
+                    request?.method ?: "UNKNOWN",
+                    request?.getHeader("X-Route-Id") ?: "none"
+                ).inc()
 
-            // upstream 응답을 클라이언트 소켓에 전송 (에러 응답 포함)
             logger.debug(
                 "<<< Upstream 응답, Client 전송: {} {}\n  {}",
                 response.statusCode,
@@ -140,12 +155,20 @@ class GatewayServer(private val properties: GatewayProperties) {
         val route = router.match(request.path)
             ?: return HttpResponse.notFound()
         request.path = route.rewritePath(request.path)
+        request.setHeader("X-Route-Id", route.id)
 
         generateSequence { route.chooseTarget() }
             .forEach { target ->
                 try {
-                    return proxy.forward(request, target)
+                    val startNanos = System.nanoTime()
+                    val response = proxy.forward(request, target)
+                    val durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0
+                    GatewayMetrics.upstreamDuration
+                        .labelValues(route.id, "${target.host}:${target.port}")
+                        .observe(durationSeconds)
+                    return response
                 } catch (e: UpstreamUnreachableException) {
+                    GatewayMetrics.failoverTotal.labelValues(route.id).inc()
                     route.healthManager.markUnhealthy(target).also {
                         logger.warn("Upstream 도달 불가, 다른 타겟으로 재시도: {}:{} — {}", target.host, target.port, e.message)
                     }

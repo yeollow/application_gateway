@@ -6,6 +6,7 @@ import gateway.health.strategy.TcpStrategy
 
 data class GatewayProperties(
     val port: Int = 9000,
+    val metricsPort: Int = 9091,
     val threadPoolSize: Int = 200,
     val healthCheck: HealthCheckConfig = HealthCheckConfig(),
     val connectionPool: ConnectionPoolConfig = ConnectionPoolConfig(),
