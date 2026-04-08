@@ -1,7 +1,8 @@
 package gateway.http
 
-import java.io.ByteArrayOutputStream
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.InputStream
 import java.net.SocketTimeoutException
 
@@ -64,7 +65,7 @@ object HttpParser {
         val stream = BufferedInputStream(inputStream)
 
         val statusLine = readLine(stream)
-            ?: throw HttpParseException("빈 응답: Status-Line이 없습니다")
+            ?: throw EOFException("upstream 연결 종료: Status-Line 없음")
 
         val (statusCode, reasonPhrase) = parseStatusLine(statusLine)
         val headers = parseHeaders(stream)
