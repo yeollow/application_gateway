@@ -8,6 +8,7 @@ import gateway.http.HttpWriter
 import gateway.pool.ConnectionPoolException
 import gateway.pool.UpstreamConnectionPool
 import org.slf4j.LoggerFactory
+import java.io.EOFException
 import java.net.SocketTimeoutException
 
 class ReverseProxy(
@@ -33,7 +34,7 @@ class ReverseProxy(
             val requestId = request.getHeader("X-Request-Id") ?: "-"
             logger.info("[{}] {} {} → {} {}", requestId, request.method, request.path, upstream, response.statusCode)
 
-            if (response.headers["Connection"]?.lowercase() == "close") {
+            if (response.headers["connection"]?.lowercase() == "close") {
                 entry.close()
             }
             response
@@ -54,6 +55,11 @@ class ReverseProxy(
         is SocketTimeoutException -> {
             logger.error("Upstream 응답 타임아웃: {} — {}", upstream, e.message)
             HttpResponse.gatewayTimeout()
+        }
+
+        is EOFException -> {
+            logger.warn("Upstream 연결 종료: {} — {}", upstream, e.message)
+            HttpResponse.serviceUnavailable()
         }
 
         else -> {

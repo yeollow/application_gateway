@@ -24,7 +24,8 @@ data class ConnectionPoolConfig(
     val borrowTimeoutMs: Long = 3_000,
     val idleTimeoutMs: Long = 30_000,
     val connectTimeoutMs: Int = 3_000,
-    val evictIntervalMs: Long = 10_000
+    val evictIntervalMs: Long = 10_000,
+    val maxUsagePerConnection: Int = 90
 )
 
 sealed class HealthCheckStrategyConfig {

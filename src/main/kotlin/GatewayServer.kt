@@ -147,6 +147,7 @@ class GatewayServer(private val properties: GatewayProperties) {
                 response.reasonPhrase,
                 response.body
             )
+            response.headers["Connection"] = "close"
             runCatching { HttpWriter.write(output, response) }
         }
     }

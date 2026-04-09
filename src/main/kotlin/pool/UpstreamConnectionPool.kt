@@ -42,13 +42,15 @@ class UpstreamConnectionPool(
         val connection = borrow(target)
 
         return runCatching { action(connection) }
-            .onSuccess { release(target, connection) }
+            .onSuccess {
+                connection.markUsed()
+                release(target, connection)
+            }
             .getOrElse { exception ->
                 invalidate(target, connection)
                 if (isRetryable(exception) && retries > 0) {
-                    useConnection(target, retries - 1, action).also {
-                        logger.debug("커넥션 오류, 재시도: {}:{} — {}", target.host, target.port, exception.message)
-                    }
+                    logger.debug("커넥션 오류, 재시도: {}:{} — {}", target.host, target.port, exception.message)
+                    useConnection(target, retries - 1, action)
                 } else {
                     throw exception
                 }
@@ -83,11 +85,15 @@ class UpstreamConnectionPool(
         val deque = poolFor(target)
 
         generateSequence { deque.pollFirst() }.forEach { connection ->
-            if (connection.isAlive() && !connection.isIdleExpired(config.idleTimeoutMs)) {
+            if (connection.isAlive()
+                && !connection.isIdleExpired(config.idleTimeoutMs)
+                && !connection.isExhausted(config.maxUsagePerConnection)
+            ) {
                 logger.debug("커넥션 재사용: {}:{}", target.host, target.port)
                 return connection
             }
             connection.close()
+            listener.onClosed(target)
         }
 
         return null
@@ -122,10 +128,22 @@ class UpstreamConnectionPool(
     }
 
     private fun Connection.releaseToPool(target: TargetConfig) = when {
-        !isAlive() -> close()
+        !isAlive() -> {
+            close()
+            listener.onClosed(target)
+        }
+        isExhausted(config.maxUsagePerConnection) -> {
+            logger.debug(
+                "커넥션 사용 한도 도달, 폐기: {}:{} (usage={})",
+                target.host, target.port, usage()
+            )
+            close()
+            listener.onClosed(target)
+        }
         !poolFor(target).offerFirst(this.apply { markLastUsed() }) -> {
             logger.debug("풀 용량 초과, 커넥션 폐기: {}:{}", target.host, target.port)
             close()
+            listener.onClosed(target)
         }
 
         else -> Unit
