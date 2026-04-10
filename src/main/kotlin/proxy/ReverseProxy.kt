@@ -2,6 +2,7 @@ package gateway.proxy
 
 import gateway.config.TargetConfig
 import gateway.http.HttpParser
+import gateway.metrics.GatewayMetrics
 import gateway.http.HttpRequest
 import gateway.http.HttpResponse
 import gateway.http.HttpWriter
@@ -17,19 +18,25 @@ class ReverseProxy(
 ) {
     private val logger = LoggerFactory.getLogger(ReverseProxy::class.java)
 
-    fun forward(request: HttpRequest, target: TargetConfig): HttpResponse {
+    fun forward(request: HttpRequest, target: TargetConfig, routeId: String): HttpResponse {
         val upstream = "${target.host}:${target.port}"
         setUpstreamHeaders(request, target)
 
-        return runCatching { sendToUpstream(request, target, upstream) }
+        return runCatching { sendToUpstream(request, target, upstream, routeId) }
             .getOrElse { handleUpstreamError(it, upstream) }
     }
 
-    private fun sendToUpstream(request: HttpRequest, target: TargetConfig, upstream: String): HttpResponse =
+    private fun sendToUpstream(request: HttpRequest, target: TargetConfig, upstream: String, routeId: String): HttpResponse =
         connectionPool.useConnection(target) { entry ->
             entry.socket.soTimeout = readTimeoutMs
+
+            val startNanos = System.nanoTime()
             HttpWriter.writeRequest(entry.socket.getOutputStream(), request)
             val response = HttpParser.parseResponse(entry.socket.getInputStream())
+            val durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0
+            GatewayMetrics.upstreamDuration
+                .labelValues(routeId, upstream)
+                .observe(durationSeconds)
 
             val requestId = request.getHeader("X-Request-Id") ?: "-"
             logger.info("[{}] {} {} → {} {}", requestId, request.method, request.path, upstream, response.statusCode)

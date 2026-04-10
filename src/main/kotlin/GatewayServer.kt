@@ -161,12 +161,7 @@ class GatewayServer(private val properties: GatewayProperties) {
         generateSequence { route.chooseTarget() }
             .forEach { target ->
                 try {
-                    val startNanos = System.nanoTime()
-                    val response = proxy.forward(request, target)
-                    val durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0
-                    GatewayMetrics.upstreamDuration
-                        .labelValues(route.id, "${target.host}:${target.port}")
-                        .observe(durationSeconds)
+                    val response = proxy.forward(request, target, route.id)
                     return response
                 } catch (e: UpstreamUnreachableException) {
                     GatewayMetrics.failoverTotal.labelValues(route.id).inc()
