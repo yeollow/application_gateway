@@ -1,21 +1,23 @@
 package gateway.http
 
-data class HttpResponse(
+class HttpResponse(
     val statusCode: Int,
     val reasonPhrase: String,
     val headers: MutableMap<String, String> = mutableMapOf(),
-    val body: String = ""
+    val body: ByteArray = EMPTY_BODY
 ) {
     companion object {
+        private val EMPTY_BODY = ByteArray(0)
 
         private fun json(statusCode: Int, reasonPhrase: String, body: String, extraHeaders: Map<String, String> = emptyMap()): HttpResponse {
+            val bodyBytes = body.toByteArray(Charsets.UTF_8)
             val headers = mutableMapOf(
                 "Content-Type" to "application/json",
-                "Content-Length" to body.toByteArray(Charsets.UTF_8).size.toString(),
+                "Content-Length" to bodyBytes.size.toString(),
                 "Connection" to "close"
             )
             headers.putAll(extraHeaders)
-            return HttpResponse(statusCode, reasonPhrase, headers, body)
+            return HttpResponse(statusCode, reasonPhrase, headers, bodyBytes)
         }
 
 //        https://datatracker.ietf.org/doc/html/rfc9112#section-3.2, Request Target이 올바르지 않을 경우 400 에러를 발생.

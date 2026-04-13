@@ -5,7 +5,7 @@ data class HttpRequest(
     var path: String,       // request-target
     val httpVersion: String,
     val headers: MutableMap<String, String>,
-    val body: String = "",
+    val body: ByteArray = ByteArray(0),
     val clientIp: String = "unknown"
 ) {
     fun getHeader(name: String): String? = headers[name.lowercase()]

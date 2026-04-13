@@ -50,14 +50,13 @@ object HttpParser {
             throw ContentTooLargeException("요청 본문 크기 초과: ${contentLength}bytes (최대: ${MAX_BODY_SIZE}bytes)")
         }
         val bodyBytes = readExactBytes(stream, contentLength, deadlineNanos)
-        val body = String(bodyBytes, Charsets.UTF_8)
 
         return HttpRequest(
             method = method,
             path = path,
             httpVersion = version,
             headers = headers,
-            body = body
+            body = bodyBytes
         )
     }
 
@@ -73,7 +72,7 @@ object HttpParser {
 
         val responseHeaders = headers.toMutableMap()
         if (responseHeaders.remove("transfer-encoding") != null) {
-            responseHeaders["content-length"] = body.toByteArray(Charsets.UTF_8).size.toString()
+            responseHeaders["content-length"] = body.size.toString()
         }
 
         return HttpResponse(
@@ -93,7 +92,12 @@ object HttpParser {
      * Request-Line이 없으면 → 400
      */
     private fun readRequestLine(stream: BufferedInputStream, deadlineNanos: Long): String {
-        val line = readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH, deadlineNanos)
+//        요청 시작 전 타임아웃은 Idle 연결(Chrome preconnect 등)로 간주 — Slow HTTP와 분리
+        val line = try {
+            readLineOrThrow(stream, MAX_REQUEST_LINE_LENGTH, deadlineNanos)
+        } catch (e: SocketTimeoutException) {
+            throw IdleConnectionException()
+        }
 
 //        첫 줄이 비어있지 않으면 그대로 Request-Line
         if (line.isNotEmpty()) return line
@@ -214,7 +218,7 @@ object HttpParser {
      * https://datatracker.ietf.org/doc/html/rfc9112#name-message-body, Message Body
      *
      */
-    private fun readResponseBody(stream: BufferedInputStream, headers: Map<String, String>): String {
+    private fun readResponseBody(stream: BufferedInputStream, headers: Map<String, String>): ByteArray {
 //        https://www.rfc-editor.org/rfc/rfc9112#name-transfer-encoding, Content-Length와 Transfer-Encoding이 모두 포함된 요청은 거부하거나 Transfer-Encoding만을 기준으로 처리.
         /*
         // 본문 내용
@@ -226,11 +230,8 @@ object HttpParser {
 
         return when {
             transferEncoding?.lowercase() == "chunked" -> readChunked(stream)
-            contentLength != null && contentLength > 0 -> {
-                String(readExactBytes(stream, contentLength), Charsets.UTF_8)
-            }
-
-            else -> ""
+            contentLength != null && contentLength > 0 -> readExactBytes(stream, contentLength)
+            else -> ByteArray(0)
         }
     }
 
@@ -240,7 +241,7 @@ object HttpParser {
      *      응답 크기를 모르는 데이터 전송을 위해, Content-Length 없이도 메시지 끝을 알 수 있음.
      * 형식: {chunk-size}\r\n{chunk-data}\r\n ... 0\r\n\r\n
      */
-    private fun readChunked(stream: BufferedInputStream): String {
+    private fun readChunked(stream: BufferedInputStream): ByteArray {
         val result = ByteArrayOutputStream()
 
         while (true) {
@@ -253,7 +254,7 @@ object HttpParser {
             readLine(stream) // chunk 끝의 \r\n 소비
         }
 
-        return String(result.toByteArray(), Charsets.UTF_8)
+        return result.toByteArray()
     }
 
     /**

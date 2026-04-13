@@ -8,6 +8,7 @@ import gateway.health.HealthCheckEntry
 import gateway.health.HealthChecker
 import gateway.http.ContentTooLargeException
 import gateway.http.HttpParseException
+import gateway.http.IdleConnectionException
 import gateway.http.MethodNotAllowedException
 import gateway.http.MethodNotImplementedException
 import gateway.http.UriTooLongException
@@ -121,35 +122,40 @@ class GatewayServer(private val properties: GatewayProperties) {
 //        ServerSocket과 연결 수락된 Client와의 연결
         clientSocket.use { socket ->
             socket.soTimeout = 3000
-            val output = socket.getOutputStream()
+            val clientAddr = socket.inetAddress?.hostAddress ?: "unknown"
             val startNanos = System.nanoTime()
 
-            val (request, response) = runCatching {
-                val clientAddr = socket.inetAddress?.hostAddress ?: "unknown"
-                val request = HttpParser.parse(socket.getInputStream())
-                    .copy(clientIp = clientAddr)
+            try {
+                val request = HttpParser.parse(socket.getInputStream()).copy(clientIp = clientAddr)
                 logger.debug(">>> Client 요청 수신: {} {} [client={}]", request.method, request.path, clientAddr)
-
-                request to FilterChain(filters, routingHandler).proceed(request)
-            }.getOrElse { e -> null to handleRequestError(e) }
-
-            GatewayMetrics.requestDuration.observe((System.nanoTime() - startNanos) / 1_000_000_000.0)
-            GatewayMetrics.requestsTotal
-                .labelValues(
-                    response.statusCode.toString(),
-                    request?.method ?: "UNKNOWN",
-                    request?.getHeader("X-Route-Id") ?: "none"
-                ).inc()
-
-            logger.debug(
-                "<<< Upstream 응답, Client 전송: {} {}\n  {}",
-                response.statusCode,
-                response.reasonPhrase,
-                response.body
-            )
-            response.headers["Connection"] = "close"
-            runCatching { HttpWriter.write(output, response) }
+                val response = FilterChain(filters, routingHandler).proceed(request)
+                respond(socket, request, response, startNanos)
+            } catch (e: IdleConnectionException) {
+//                요청을 시작하지 않은 유휴 연결 (브라우저 preconnect 등) — 응답/메트릭 없이 조용히 종료
+                logger.debug("유휴 연결 종료 (요청 없음): client={}", clientAddr)
+            } catch (e: Throwable) {
+                respond(socket, null, handleRequestError(e), startNanos)
+            }
         }
+    }
+
+    private fun respond(socket: Socket, request: HttpRequest?, response: HttpResponse, startNanos: Long) {
+        GatewayMetrics.requestDuration.observe((System.nanoTime() - startNanos) / 1_000_000_000.0)
+        GatewayMetrics.requestsTotal
+            .labelValues(
+                response.statusCode.toString(),
+                request?.method ?: "UNKNOWN",
+                request?.getHeader("X-Route-Id") ?: "none"
+            ).inc()
+
+        logger.debug(
+            "<<< Upstream 응답, Client 전송: {} {} ({} bytes)",
+            response.statusCode,
+            response.reasonPhrase,
+            response.body.size
+        )
+        response.headers["Connection"] = "close"
+        runCatching { HttpWriter.write(socket.getOutputStream(), response) }
     }
 
     private fun handleRouting(request: HttpRequest): HttpResponse {
